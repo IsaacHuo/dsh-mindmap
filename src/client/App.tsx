@@ -12,6 +12,7 @@ import { toMarkdown } from '../shared/markdown.ts'
 import { toOpml } from '../shared/opml.ts'
 import type { BackupInfo, BackupKind, CreateDocBody, QuarantinedFile } from '../shared/api.ts'
 import { api } from './api.ts'
+import { recoverable, type Draft } from './drafts.ts'
 import { onBroadcast, onServerChange } from './sync.ts'
 import { ROUTE_PREFIX } from '../shared/api.ts'
 import { PendingBadge, useAiActions, useBridge } from './aiActions.tsx'
@@ -57,7 +58,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
   const appRef = useRef<HTMLDivElement>(null)
   const [library, setLibrary] = useState<Library | null>(null)
   const [libError, setLibError] = useState<string | null>(null)
-  const [activeId, setActiveId] = useState<string | null>(() => compact?.initial?.docId ?? lsGet(LS_LAST))
+  const [activeId, selectDocument] = useState<string | null>(() => compact?.initial?.docId ?? lsGet(LS_LAST))
   const [view, setViewState] = useState<ViewMode>(() => (lsGet(LS_VIEW) === 'map' ? 'map' : 'outline'))
   const [rootId, setRootId] = useState<string | null>(null)
   const [mapSel, setMapSel] = useState<string | null>(null)
@@ -93,6 +94,21 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     if (c.kind === 'library' || c.source === 'ai') void refreshLibrary()
   }), [refreshLibrary])
 
+  const onSaved = useCallback((saved: OutlineDoc) => {
+    setLibrary(lib => (lib === null ? lib : { ...lib, docs: lib.docs.map(d => (d.id === saved.id ? { ...d, title: saved.title, updatedAt: saved.updatedAt } : d)) }))
+  }, [])
+  const state = useDocument(activeId, onSaved)
+  const { prepareLeave } = state
+  const navigation = useRef(0)
+  const setActiveId = useCallback((id: string | null) => {
+    const ticket = ++navigation.current
+    void prepareLeave().then(ok => {
+      if (ticket !== navigation.current) return
+      if (ok) selectDocument(id)
+      else dialogs.toast('最新修改尚未保存，已留在当前文档。请重试或导出')
+    })
+  }, [prepareLeave, dialogs])
+
   // Open the most recently edited doc when none is selected or the remembered one is gone.
   useEffect(() => {
     if (library === null) return
@@ -101,13 +117,9 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
       const next = library.docs.filter(d => d.trashedAt === undefined).sort((a, b) => b.updatedAt - a.updatedAt)[0]
       setActiveId(next?.id ?? null)
     }
-  }, [library, activeId])
+  }, [library, activeId, setActiveId])
   useEffect(() => { if (compact === undefined) lsSet(LS_LAST, activeId) }, [activeId, compact])
 
-  const onSaved = useCallback((saved: OutlineDoc) => {
-    setLibrary(lib => (lib === null ? lib : { ...lib, docs: lib.docs.map(d => (d.id === saved.id ? { ...d, title: saved.title, updatedAt: saved.updatedAt } : d)) }))
-  }, [])
-  const state = useDocument(activeId, onSaved)
   const doc = state.doc
 
   // Reset zoom / selection when the document changes; keep zoom valid after undo.
@@ -164,7 +176,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     }
     pendingNode.current = nodeId
     setActiveId(id)
-  }, [activeId, doc, reveal])
+  }, [activeId, doc, reveal, setActiveId])
 
   // ---------- workspaces ----------
   const host = useBridge()
@@ -212,7 +224,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     setActiveId(r.doc.id)
     setView('outline')
     setSideOpen(false)
-  }, [defaultWorkspace])
+  }, [defaultWorkspace, setActiveId])
   const createDoc = (body: CreateDocBody = {}): void => {
     void createAndOpen(body).catch(error => dialogs.toast('新建失败：' + errText(error)))
   }
@@ -237,7 +249,10 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
 
   const trashDoc = useCallback(async (id: string) => {
     try {
-      if (id === activeId) await state.flush()
+      if (id === activeId && !(await state.prepareLeave(true))) {
+        dialogs.toast('最新修改尚未保存，暂不能移到回收站')
+        return
+      }
       const meta = await api.trash(id)
       setLibrary(lib => (lib === null ? lib : { ...lib, docs: lib.docs.map(d => (d.id === id ? meta : d)) }))
       dialogs.toast('已移到回收站（30 天后自动永久删除）', { label: '撤销', onClick: () => {
@@ -263,6 +278,32 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
       dialogs.toast('另存失败：' + errText(error))
     }
   }, [state, library, dialogs])
+
+  const [recovering, setRecovering] = useState(false)
+  const recover = async (draft: Draft): Promise<void> => {
+    if (recovering || !doc || !state.isClean(doc.id)) return
+    setRecovering(true)
+    try {
+      const latest = await api.doc(doc.id)
+      if (!state.isClean(doc.id)) return
+      const restored = recoverable(draft.base, draft.mine, latest)
+      if (restored === null) {
+        const original = library?.docs.find(d => d.id === doc.id)
+        const copy = await api.createDoc({ copy: draft.mine, title: draft.mine.title + '（恢复副本）',
+          workspaceId: original?.workspaceId ?? null, workspaceName: original?.workspaceName, folderId: original?.folderId })
+        setLibrary(lib => addCreatedDoc(lib, copy.meta))
+        dialogs.toast('原文已保留，草稿已另存为「' + copy.meta.title + '」')
+      } else {
+        const saved = await api.saveDoc(restored, latest.revision)
+        onSaved(saved)
+        dialogs.toast('已恢复草稿并保存')
+      }
+      await state.forget(draft)
+      if (restored && state.isClean(doc.id)) state.reload()
+    } catch (error) {
+      dialogs.toast('草稿仍保留在本机：' + errText(error))
+    } finally { setRecovering(false) }
+  }
 
   // ---------- export ----------
   const exportAs = useCallback(async (kind: 'md' | 'opml' | 'svg' | 'png' | 'copy-md') => {
@@ -431,6 +472,15 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
             </>
           ) : <span className="mm-grow" />}
         </div>
+        {state.drafts.map(draft => draft.mine.id !== doc?.id ? null : (
+          <div className="mm-banner" role="status" key={draft.key}>
+            <span className="mm-grow">本地草稿 · {new Date(draft.time).toLocaleString()}。恢复时若有冲突将另存副本。</span>
+            <button type="button" className="mm-btn" disabled={recovering} onClick={() => {
+              if (window.confirm('永久删除这份本地草稿？')) void state.forget(draft).catch(error => dialogs.toast(errText(error)))
+            }}>丢弃</button>
+            <button type="button" className="mm-btn mm-primary" disabled={recovering || state.status !== 'saved'} onClick={() => void recover(draft)}>恢复草稿</button>
+          </div>
+        ))}
         {state.conflict !== null ? (
           <div className="mm-banner" role="alert">
             <span className="mm-grow">这篇文档在别处被修改过（例如另一个窗口）。你的修改尚未保存。</span>

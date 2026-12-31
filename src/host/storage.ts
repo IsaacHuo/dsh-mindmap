@@ -465,13 +465,19 @@ export class MindmapStorage {
     return this.serial(() => this.loadDoc(id))
   }
 
-  createDoc(input: { title?: unknown; folderId?: unknown; workspaceId?: unknown; workspaceName?: unknown; items?: TreeItem[] }): Promise<{ meta: DocMeta; doc: OutlineDoc }> {
+  createDoc(input: { title?: unknown; folderId?: unknown; workspaceId?: unknown; workspaceName?: unknown; items?: TreeItem[]; copy?: OutlineDoc }): Promise<{ meta: DocMeta; doc: OutlineDoc }> {
     return this.serial(async () => {
       const folderId = this.checkFolder(input.folderId)
       const items = input.items ?? []
       if (itemsDepth(items) > MAX_IMPORT_DEPTH) throw new StorageError('invalid_input', `层级超过 ${MAX_IMPORT_DEPTH} 级，无法导入`)
       const now = this.now()
       const doc = createDoc(normalizeTitle(input.title), now, items)
+      if (input.copy !== undefined) {
+        // Keep node IDs, review history and session links, but start a new document identity.
+        doc.rootId = input.copy.rootId
+        doc.nodes = input.copy.nodes
+        if (input.copy.view !== undefined) doc.view = input.copy.view
+      }
       const meta: DocMeta = { id: doc.id, title: doc.title, folderId, workspaceId: null, favorite: false, createdAt: now, updatedAt: now }
       this.assignWorkspace(meta, input.workspaceId, input.workspaceName)
       await this.dailyBackup()

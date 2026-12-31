@@ -14,6 +14,7 @@ import { retainManualEdits } from '../shared/aiOps.ts'
 import { History, type Selection } from '../shared/history.ts'
 import { api, ApiError } from './api.ts'
 import { broadcast, onBroadcast, onServerChange } from './sync.ts'
+import { DraftJournal, recoverable, removeDraft, type Draft } from './drafts.ts'
 import { mergeDocs } from '../shared/merge.ts'
 import { ROUTE_PREFIX } from '../shared/api.ts'
 
@@ -41,7 +42,9 @@ export async function saveOnClose(base: OutlineDoc, draft: OutlineDoc, pending: 
       if (!(error instanceof ApiError) || error.code !== 'conflict' || attempts >= 2) throw error
       const current = error.current
       if (current === undefined || current.id !== draft.id || current.revision <= base.revision) throw error
-      draft = mergeDocs(base, draft, current).doc
+      const merged = recoverable(base, draft, current)
+      if (!merged) throw error
+      draft = merged
       base = current
     }
     pending = null
@@ -79,6 +82,10 @@ export interface DocumentState {
   undo(): void
   redo(): void
   flush(): Promise<void>
+  prepareLeave(requireSaved?: boolean): Promise<boolean>
+  drafts: Draft[]
+  forget(draft: Draft): Promise<void>
+  isClean(id: string): boolean
   resolveConflict(which: 'mine' | 'theirs'): void
   reload(): void
 }
@@ -112,6 +119,21 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
   const commitRef = useRef<(next: OutlineDoc) => void>(() => {})
   onSavedRef.current = onSaved
 
+  const journal = useRef<DraftJournal | null>(null)
+  const [drafts, setDrafts] = useState<Draft[]>([])
+  const forget = useCallback(async (draft: Draft) => {
+    await removeDraft(draft)
+    setDrafts(rows => rows.filter(row => row.key !== draft.key))
+  }, [])
+  const checkpoint = useCallback(async (): Promise<boolean> => {
+    const mine = docRef.current, base = baseDoc.current, store = journal.current
+    if (!dirty.current) return true
+    if (!mine || !base || !store) return false
+    try {
+      await store.write(base, mine)
+      return store === journal.current && docRef.current === mine
+    } catch { return false }
+  }, [])
   const runSave = useCallback(async (keepalive: boolean): Promise<void> => {
     window.clearTimeout(timer.current)
     timer.current = undefined
@@ -139,12 +161,16 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
         setStatusMessage(null)
         if (docRef.current === sent) {
           dirty.current = false
+          journal.current?.clear()
           setStatus('saved')
         } else {
           setStatus('dirty')
         }
       } catch (error) {
         if (baseRev.current !== box) return // saveOnClose owns the detached request
+        void checkpoint().then(ok => {
+          if (!ok && baseRev.current === box && dirty.current) setStatusMessage('本地草稿未能写入，请重试保存或导出文档')
+        })
         if (error instanceof ApiError && error.code === 'conflict' && error.current !== undefined && baseDoc.current !== null && docRef.current !== null && error.current.id === docRef.current.id) {
           // Someone else (usually the AI tool) saved first: merge and save again.
           const theirs = error.current
@@ -193,6 +219,14 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
 
   const flush = useCallback(() => runSave(false), [runSave])
 
+  const prepareLeave = useCallback(async (requireSaved = false) => {
+    const box = baseRev.current
+    if (!dirty.current) return true
+    if (!requireSaved && await checkpoint()) return true
+    await runSave(false)
+    return box === baseRev.current && !dirty.current
+  }, [checkpoint, runSave])
+
   // Load on doc change; flush the previous one first.
   useEffect(() => {
     let alive = true
@@ -210,7 +244,11 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
     setStatus('saved')
     setStatusMessage(null)
     setLoadError(null)
+    setDrafts([])
     if (docId === null) { setLoading(false); return }
+    const store = new DraftJournal(docId)
+    journal.current = store
+    void store.list().then(rows => { if (alive) setDrafts(rows) }).catch(error => console.warn('[dsh-mindmap] draft lookup', error))
     setLoading(true)
     api.doc(docId).then(d => {
       if (!alive) return
@@ -231,12 +269,16 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
       const base = baseDoc.current
       window.clearTimeout(timer.current)
       timer.current = undefined
-      if (closing !== null && base !== null && dirty.current && !blocked.current) {
-        void saveOnClose(base, closing, pendingSave.current).then(saved => {
-          if (saved === null) return
-          onSavedRef.current(saved)
-          broadcast({ kind: 'doc', docId: saved.id, revision: saved.revision })
-        }).catch(error => { console.warn('[dsh-mindmap] flush on close failed:', error) })
+      if (closing !== null && base !== null && dirty.current) {
+        void store.write(base, closing).catch(error => console.warn('[dsh-mindmap] draft write', error))
+        if (!blocked.current) {
+          void saveOnClose(base, closing, pendingSave.current).then(saved => {
+            store.clear()
+            if (saved === null) return
+            onSavedRef.current(saved)
+            broadcast({ kind: 'doc', docId: saved.id, revision: saved.revision })
+          }).catch(error => { console.warn('[dsh-mindmap] flush on close failed:', error) })
+        }
       }
       pendingSave.current = null
       saving.current = null
@@ -245,8 +287,8 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
   }, [docId, reloadKey, runSave])
 
   useEffect(() => {
-    const hidden = (): void => { if (document.visibilityState === 'hidden' && dirty.current) void runSave(true) }
-    const hide = (): void => { if (dirty.current) void runSave(true) }
+    const hide = (): void => { if (dirty.current) { void checkpoint(); void runSave(true) } }
+    const hidden = (): void => { if (document.visibilityState === 'hidden') hide() }
     document.addEventListener('visibilitychange', hidden)
     window.addEventListener('pagehide', hide)
     window.addEventListener('beforeunload', hide)
@@ -264,10 +306,20 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
     if (docId === null) return
     let alive = true
     const idle = (): boolean => !dirty.current && !blocked.current && saving.current === null && docRef.current !== null
+    // BroadcastChannel and server events often announce the same revision.
+    const reading = new Map<number, Promise<OutlineDoc>>()
+    const readRevision = (rev?: number): Promise<OutlineDoc> => {
+      if (rev === undefined) return api.doc(docId)
+      const pending = reading.get(rev)
+      if (pending) return pending
+      const request = api.doc(docId).finally(() => reading.delete(rev))
+      reading.set(rev, request)
+      return request
+    }
     const check = async (rev?: number): Promise<void> => {
       if (!idle() || (rev !== undefined && rev <= baseRev.current.rev)) return
       try {
-        const fresh = await api.doc(docId)
+        const fresh = await readRevision(rev)
         if (!alive || !idle() || fresh.id !== docRef.current?.id || fresh.revision <= baseRev.current.rev) return
         baseRev.current.rev = fresh.revision
         history.current.clear()
@@ -285,7 +337,7 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
     const mergeIn = async (rev: number): Promise<void> => {
       if (rev <= baseRev.current.rev || blocked.current || saving.current !== null) return
       try {
-        const fresh = await api.doc(docId)
+        const fresh = await readRevision(rev)
         const mine = docRef.current
         const base = baseDoc.current
         if (!alive || mine === null || base === null || blocked.current || saving.current !== null || fresh.id !== mine.id || fresh.revision <= baseRev.current.rev) return
@@ -362,6 +414,7 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
       baseDoc.current = current
       setStatusMessage(null)
       if (which === 'theirs') {
+        journal.current?.clear()
         history.current.clear()
         dirty.current = false
         docRef.current = current
@@ -386,7 +439,8 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
     breakMerge: () => history.current.breakMerge(),
     undo: () => restore('undo'),
     redo: () => restore('redo'),
-    flush,
+    flush, prepareLeave, drafts, forget,
+    isClean: id => docRef.current?.id === id && !dirty.current && !blocked.current && saving.current === null,
     resolveConflict,
     reload: () => setReloadKey(k => k + 1),
   }

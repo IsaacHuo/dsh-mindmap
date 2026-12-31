@@ -11,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ROUTE_PREFIX, type ApiErrorCode } from '../shared/api.ts'
 import { parseMarkdown } from '../shared/markdown.ts'
 import { parseOpml } from '../shared/opml.ts'
-import { toItems, validateDoc, type OutlineDoc, type TreeItem } from '../shared/model.ts'
+import { validateDoc, type OutlineDoc, type TreeItem } from '../shared/model.ts'
 import { StorageError, type MindmapStorage } from './storage.ts'
 
 /** Body limits per route kind. */
@@ -139,7 +139,6 @@ export function createHandler(storage: MindmapStorage): (req: IncomingMessage, r
           const problem = validateDoc(body.copy)
           if (problem !== null) throw new StorageError('invalid_input', '文档结构无效：' + problem)
           const copy = body.copy as OutlineDoc
-          items = toItems(copy, copy.nodes[copy.rootId]!.children)
           if (title === undefined || title === '') title = copy.title
         } else if (typeof body.markdown === 'string') {
           const parsed = parseMarkdown(body.markdown)
@@ -151,7 +150,7 @@ export function createHandler(storage: MindmapStorage): (req: IncomingMessage, r
           items = parsed.items
           if (title === undefined || title === '') title = parsed.title
         }
-        ok(res, await storage.createDoc({ title, folderId: body.folderId, workspaceId: body.workspaceId, workspaceName: body.workspaceName, items }))
+        ok(res, await storage.createDoc({ title, folderId: body.folderId, workspaceId: body.workspaceId, workspaceName: body.workspaceName, items, copy: body.copy as OutlineDoc | undefined }))
         return
       }
       const action = DOC_ACTION_RE.exec(path)

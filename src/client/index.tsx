@@ -123,14 +123,28 @@ export function apply(ctx: ClientContext): void {
   const disposers: Array<() => void> = []
   try {
     disposers.push(installStyles())
-    const slots = ctx.get?.('slots') as SlotsFace | undefined
+    const slots = (ctx.get?.('slots') ?? (ctx as { slots?: SlotsFace }).slots) as SlotsFace | undefined
     if (slots === undefined) throw new Error('DSH panel service (slots) unavailable')
     disposers.push(slots.inject('main', () => slots.register({ name: 'main', key: PANEL_ID }, Page)))
     disposers.push(slots.inject('sidebar.panellist', () => slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 20, label: () => '思维导图' }, MindmapIcon as Comp)))
     // Conversation integration waits for its services without blocking the page.
     if (typeof ctx.inject === 'function') {
+      // Older hosts may not provide the right sidebar. Keep workspace
+      // grouping available independently of the full conversation bridge.
+      let full = false
+      let fallback = {}
+      ctx.inject(['workspaces'], scope => {
+        const workspaces = (scope.get?.('workspaces') ?? (scope as BridgeServices).workspaces) as BridgeServices['workspaces']
+        fallback = createBridge({ workspaces })
+        if (!full) setBridge(fallback)
+        scope.effect?.(() => () => {
+          fallback = {}
+          if (!full) setBridge(fallback)
+        }, 'dsh-mindmap: workspace fallback')
+      })
       ctx.inject([...CHAT_SERVICES], chatCtx => {
-        const own: Array<() => void> = []
+        full = true
+        const own: Array<() => void> = [() => { full = false; setBridge(fallback) }]
         try { mountChat(chatCtx, slots, own) } catch (error) { console.warn('[dsh-mindmap] conversation integration unavailable:', error) }
         chatCtx.effect?.(() => () => { for (const d of own.splice(0).reverse()) { try { d() } catch (e) { console.warn('[dsh-mindmap] dispose failed:', e) } } }, 'dsh-mindmap: conversation integration')
       })

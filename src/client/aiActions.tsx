@@ -90,6 +90,10 @@ export interface AiActions {
   pendingMenu(x: number, y: number): void
 }
 
+// Opening the session unmounts the full editor. Keep the handoff alive, but
+// stop if the user navigates elsewhere or another handoff supersedes it.
+let handoff = 0
+
 /** Hook building the AI / conversation actions for the open document. */
 export function useAiActions(input: AiActionsInput): AiActions {
   const host = useBridge()
@@ -120,10 +124,18 @@ export function useAiActions(input: AiActionsInput): AiActions {
         state.apply(bindSession(cur, id, { id: sid, title: nodeLabel(cur, id).slice(0, 120), createdAt: Date.now() }))
         await state.flush()
       }
+      const ticket = ++handoff
+      const previous = h.activeSession?.()
       h.openSession?.(sid)
       // Put the map next to the new conversation once it is on screen.
-      const beside = (): boolean => h.openBeside?.({ docId: doc.id, nodeId: id }, sid) ?? false
-      window.setTimeout(() => { if (!beside()) window.setTimeout(beside, 900) }, 300)
+      const beside = (attempt: number): void => {
+        if (ticket !== handoff || !h.openBeside) return
+        const active = h.activeSession?.()
+        if (active && active !== sid && active !== previous) return
+        if ((!active || active === sid) && h.openBeside({ docId: doc.id, nodeId: id }, sid)) return
+        if (attempt < 12) window.setTimeout(() => beside(attempt + 1), 250)
+      }
+      window.setTimeout(() => beside(0), 300)
       dialogs.toast('已新建会话并填好草稿，确认后发送即可')
     } catch (error) {
       dialogs.toast('新建会话失败：' + errText(error))

@@ -19,13 +19,15 @@
 - **存储**：停止输入 800 ms 后自动保存，切换文档 / 离开页面时立即保存；原子写入；修订号冲突检测；每日自动备份（保留 14 份），可手动备份、下载、原子恢复；其他标签页的修改会自动同步。
 - **AI 与会话**：注册 Agent 工具 `mindmap`（list / read / search / apply），模型可读取并修改文档，且全部留痕：新增节点绿条，修改节点黄条（悬停看原文），删除只做标记（红色删除线，子树保留）。可按节点、子树或在待审徽标里一次性接受 / 拒绝，均可撤销。节点菜单「以此节点新建会话」会新建会话并预填节点路径、子树内容和 `mindmap://文档/节点` 引用，同时把会话绑定到节点（💬N 徽标）；「插入到对话」把节点引用到输入框；「复制 AI 引用 / 复制文档文件路径」。右侧栏「思维导图」标签页（会话标题栏按钮打开）让导图和对话并排显示。AI 与其他标签页的修改实时三方合并，不再弹冲突。
 
-### 0.4.0 更新
+### 0.5.0 更新
 
-切换文档时会尝试合并保存冲突；恢复备份前会检查快照完整性。AI 待审项可分页，能看到变更前后的内容。Agent 可用子树引用限定范围，并传入上一次 `read` 返回修订号作为 `ifRevision`；过期或越界的批次会整批拒绝。拒绝 AI 新增的分支时会保留后来移入的人工内容。详见[版本记录](CHANGELOG.md#040)。自动保存不等于离线草稿功能。
+声明兼容 DSH 0.2、0.3、0.4 系列（含预发布版）。工作区分组可以独立于对话侧栏加载。宿主提供当前会话信息时，插件会等待目标会话打开再显示导图。
+
+保存失败后，在同一浏览器配置和资料库中重新打开文档，点击「恢复草稿」。插件会合并互不影响的修改，无法安全合并时另存完整副本，保留 AI 待审信息和会话绑定。如果服务端和本机都写入失败，插件会阻止切换，请先重试或导出。草稿保存在本机 IndexedDB，清除站点数据也会清除草稿。详见[版本记录](CHANGELOG.md#050)。
 
 ## 环境要求
 
-- DSH `>=0.2.2-rc.1 <0.3.0`（声明在 `engines.dsh`，DSH 在安装和启动 profile 时检查）
+- DSH `>=0.2.0-0 <0.5.0-0`（声明在 `engines.dsh`，DSH 在安装和启动 profile 时检查）
 - 使用 Web 界面（页面是 Web 客户端插件）
 
 ## 安装
@@ -41,7 +43,7 @@ dsh plugin --profile desktop add @huoweifang/dsh-mindmap
 从 GitHub 安装（固定到 tag；仓库提交了 `lib/`，安装时不需要构建）：
 
 ```sh
-dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.4.0
+dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.5.0
 ```
 
 重启 DSH，侧边栏出现「思维导图」。
@@ -50,7 +52,7 @@ dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.4.0
 
 ```sh
 dsh plugin --profile desktop add @huoweifang/dsh-mindmap@latest          # npm
-dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.4.0   # GitHub
+dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.5.0   # GitHub
 ```
 
 npm 安装的版本也可以在 DSH 插件管理里更新。更新后重启 DSH。

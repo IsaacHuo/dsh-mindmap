@@ -23,6 +23,8 @@ export interface HostBridge {
   newSession?(prompt: string, nearSessionId?: string): Promise<string>
   /** Navigate to a session. */
   openSession?(id: string): void
+  /** Current main view, if the host exposes its retained session. */
+  activeSession?(): string | undefined
   /** Title of a session when DSH knows it. */
   sessionTitle?(id: string): string | undefined
   /** Whether a session still exists (undefined = unknown). */
@@ -104,6 +106,12 @@ export function createBridge(s: BridgeServices): HostBridge {
   }
   if (sessions?.list !== undefined) {
     const list = sessions.list
+    out.activeSession = () => {
+      try {
+        const by = list.getSnapshot().byId ?? {}
+        return Object.keys(by).find(k => (by[k]?.retainedBy?.mainView ?? 0) > 0)
+      } catch { return undefined }
+    }
     out.sessionTitle = id => {
       try { const t = list.getSnapshot().byId?.[id]?.title; return typeof t === 'string' && t.length > 0 ? t : undefined } catch { return undefined }
     }
@@ -114,8 +122,8 @@ export function createBridge(s: BridgeServices): HostBridge {
   if (sidebarRight !== undefined) {
     out.openBeside = (target, sessionId) => {
       try {
-        sidebarRight.openTab(TAB_KIND, { params: { ...target, ...(sessionId !== undefined ? { sessionId } : {}) }, revealIfOpened: true })
-        return true
+        const result = sidebarRight.openTab(TAB_KIND, { params: { ...target, ...(sessionId !== undefined ? { sessionId } : {}) }, revealIfOpened: true })
+        return result !== false
       } catch (e) { warn('openTab', e); return false }
     }
   }
@@ -138,8 +146,7 @@ export function createBridge(s: BridgeServices): HostBridge {
       try {
         let id = sessionId
         if (id === undefined) {
-          const by = sessions?.list?.getSnapshot().byId ?? {}
-          id = Object.keys(by).find(k => (by[k]?.retainedBy?.mainView ?? 0) > 0)
+          id = out.activeSession?.()
         }
         if (id === undefined) return undefined
         const sid = id

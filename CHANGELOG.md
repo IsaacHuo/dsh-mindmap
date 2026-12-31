@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Expand the declared DSH range to 0.2.x–0.4.x, including prereleases. Load workspace grouping even without the full chat integration.
+- Persist unsaved snapshots locally on save errors and before switching documents. Protect unsaved edits when moving a document to Trash.
+- Recover independent edits with a three-way merge. Keep a separate copy for ambiguous edits, preserving node IDs, review metadata, folding and session links.
+- Coalesce simultaneous fetches of the same revision. Wait for the target conversation before revealing the map when the host reports the active session.
+
 ## 0.4.0
 
 ### Data protection and editing

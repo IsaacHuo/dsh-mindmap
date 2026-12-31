@@ -19,13 +19,15 @@ An **outliner and mind-map plugin** for [DeepSeek Harness](https://github.com/de
 - **Storage** — autosave 800 ms after typing stops and immediately on document switch / page hide; atomic writes; revision-based conflict detection; daily automatic backups (14 kept), manual backup, download and atomic restore; edits in another tab are picked up automatically.
 - **AI and sessions** — an agent tool `mindmap` (list / read / search / apply) lets the model read documents and edit them with visible traces: added nodes get a green bar, edited nodes an amber bar with the original on hover, deletions are only marked (red strikethrough, subtree kept). Review per node, per subtree or all at once from the pending badge; every review is undoable. Node menu → 以此节点新建会话 opens a new session pre-filled with the node path, subtree and a `mindmap://doc/node` reference, and binds it to the node (💬N badge). 插入到对话 quotes a node into the composer; 复制 AI 引用 / 复制文档文件路径 copy a reference or the JSON path. A **思维导图** tab in the right sidebar (session header button) shows the map next to the conversation. Edits from the AI and from other tabs are merged live (three-way) instead of raising a conflict.
 
-### 0.4.0 highlights
+### 0.5.0 highlights
 
-Version 0.4.0 improves conflict handling on document switch, checks backup completeness before restore, and adds paged AI review with before/after values. Agents can use a subtree reference and pass `ifRevision` from the preceding `read`; stale or out-of-scope batches are rejected without partially applying them. Rejecting an AI-added branch preserves human content added afterwards. See the [changelog](CHANGELOG.md#040). Automatic save is not an offline draft store.
+The declared DSH range now covers 0.2.x through 0.4.x, including prereleases. Workspace grouping can load independently of the conversation sidebar. Session handoff waits for the active session when the host exposes it.
+
+If a save fails, reopen the document in the same browser profile and library and choose **恢复草稿** to recover the local IndexedDB draft. Independent edits merge automatically. Ambiguous changes create a separate copy with review history and session links. If neither storage location accepts the latest edit, switching is blocked. Retry or export before closing. Clearing site data removes local drafts. See the [changelog](CHANGELOG.md#050).
 
 ## Requirements
 
-- DSH `>=0.2.2-rc.1 <0.3.0` (declared in `engines.dsh`; DSH checks it at install and at profile start)
+- DSH `>=0.2.0-0 <0.5.0-0` (declared in `engines.dsh`; DSH checks it at install and at profile start)
 - The web GUI (the page is a web client plugin)
 
 ## Install
@@ -41,7 +43,7 @@ dsh plugin --profile desktop add @huoweifang/dsh-mindmap
 From GitHub (pin a tag; `lib/` is committed, so no build step runs on install):
 
 ```sh
-dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.4.0
+dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.5.0
 ```
 
 Restart DSH. A **思维导图** entry appears in the sidebar.
@@ -50,7 +52,7 @@ Restart DSH. A **思维导图** entry appears in the sidebar.
 
 ```sh
 dsh plugin --profile desktop add @huoweifang/dsh-mindmap@latest          # npm
-dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.4.0   # GitHub
+dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.5.0   # GitHub
 ```
 
 npm installs can also be updated from the DSH plugin manager. Restart DSH afterwards.
